@@ -1,0 +1,73 @@
+name: Build image
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing git tag to build and push, for example v7.0.4
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ackee/redmine
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check tag format
+        if: github.event_name != 'pull_request'
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "Tag $TAG does not match vX.Y.Z or vX.Y.Z-N"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}:test
+
+      - name: Check image
+        run: |
+          version=$(docker run --rm --entrypoint bash "$IMAGE:test" -c '
+            set -e
+            cd /home/redmine/redmine
+            grep -q "general_csv_encoding: UTF-8" config/locales/en.yml
+            grep -q view_issues_show_after_details app/views/issues/show.html.erb
+            ruby -e "exit File.read(%(/proc/self/maps)).include?(%(libjemalloc)) ? 0 : 1"
+            ruby -v >&2
+            awk "/MAJOR *=|MINOR *=|TINY *=/ {printf \"%s%s\", s, \$3; s=\".\"}" lib/redmine/version.rb
+          ')
+          echo "Redmine $version"
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            expected=${TAG#v}; expected=${expected%%-*}
+            [ "$version" = "$expected" ] || { echo "Image has Redmine $version, tag $TAG expects $expected"; exit 1; }
+          fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
