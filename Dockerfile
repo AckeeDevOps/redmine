@@ -1,4 +1,4 @@
-FROM sameersbn/redmine:7.0.3-1
+FROM sameersbn/redmine:7.0.4
 
 # glibc malloc keeps the memory that the multi-threaded puma workers free, so RSS grows until the pod hits its limit.
 RUN apt-get update \
